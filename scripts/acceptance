@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Full test from clean, disposable Docker projects; run in CI or on a fresh machine.
+set -Eeuo pipefail
+cd "$(dirname "$0")/.."
+verify_side() {
+  local host=target.sitemove.test port=19443
+  if [[ "$1" == source ]]; then host=source.sitemove.test; port=18443; fi
+  local html
+  html="$(curl --noproxy '*' -fsS --cacert .lab/tls/lab.crt --resolve "$host:$port:127.0.0.1" "https://$host:$port/")"
+  [[ "$html" == *"$2"* ]]
+}
+scripts/lab up
+verify_side source 'Field journal'
+verify_side target 'Receiving desk'
+scripts/lab check
+rc=0
+scripts/lab drill || rc=$?
+[[ "$rc" == 20 ]]
+verify_side target 'Receiving desk'
+verify_side source 'Field journal'
+scripts/lab migrate
+verify_side target 'Field journal'
+scripts/lab rollback
+verify_side target 'Receiving desk'
+scripts/lab recover
+verify_side target 'Field journal'
+scripts/lab down
+scripts/lab up
+verify_side source 'Field journal'
+verify_side target 'Field journal'
+scripts/lab check
+printf '%s\n' 'PASS: fresh instances, deliberate failed migration with rollback, normal migration, manual rollback, recovery and restart persistence.'

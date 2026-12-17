@@ -1,0 +1,40 @@
+name: WordPress migration
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate scripts
+        run: |
+          bash -n scripts/lab
+          bash -n scripts/acceptance
+          python3 -m py_compile scripts/artifacts.py
+          docker compose version
+      - name: Run real migration, restore and rollback
+        shell: bash
+        run: scripts/acceptance 2>&1 | tee acceptance.log
+      - name: Record actual images
+        if: always()
+        run: |
+          docker image ls --digests wordpress
+          docker image ls --digests nginx
+          docker image ls --digests mariadb
+      - name: Upload acceptance trace (no snapshots or credentials)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sitemove-acceptance
+          path: acceptance.log
+          if-no-files-found: ignore
+      - name: Clean local lab containers
+        if: always()
+        run: scripts/lab destroy --yes

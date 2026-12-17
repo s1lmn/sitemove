@@ -1,0 +1,244 @@
+#!/usr/bin/env bash
+# A disposable, loopback-only workshop, not a production migration utility.
+set -Eeuo pipefail
+umask 077
+cd -- "$(dirname -- "$0")/.."
+ROOT="$PWD"
+STATE="$ROOT/.lab"
+[[ ! -L "$STATE" ]] || { echo ".lab must be a regular directory." >&2; exit 2; }
+unset DOCKER_CONTEXT DOCKER_HOST DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+unset COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_ENV_FILES COMPOSE_PROFILES
+unset DB_PASSWORD DB_ROOT_PASSWORD HTTPS_PORT
+export COMPOSE_DISABLE_ENV_FILE=1
+nav() { printf '%s\n' "$*" >&2; }
+err() { nav "$*"; return 1; }
+need() { command -v "$1" >/dev/null || err "Missing tool: $1"; }
+require_lab() {
+  need docker; need python3; need openssl; need curl
+  docker compose version >/dev/null
+  case "$(docker context inspect --format '{{.Endpoints.docker.Host}}')" in
+    unix://*|npipe://*) : ;;
+    *) err 'Refusing a non-local Docker context.' ;;
+  esac
+}
+endpoint() {
+  case "$1" in
+    source) host=source.sitemove.test; port=18443 ;;
+    target) host=target.sitemove.test; port=19443 ;;
+    *) err 'Use source or target.' ;;
+  esac
+  url="https://$host:$port"
+}
+dc() {
+  local side="$1"
+  shift
+  local host port url
+  endpoint "$side"
+  HTTPS_PORT="$port" docker compose --env-file "$STATE/$side.env" -f "$ROOT/compose.yml" -p "sitemove-$side" "$@"
+}
+wp() {
+  local side="$1"
+  shift
+  dc "$side" exec -T cli wp --allow-root --skip-plugins --skip-themes --path=/var/www/html "$@"
+}
+wp_seed() {
+  dc "$1" exec -T -e SITEMOVE_FIXTURE="$1" cli wp --allow-root --skip-plugins --skip-themes --path=/var/www/html eval-file /fixtures/seed.php
+}
+generate() {
+  local side="$1"
+  if [[ ! -f "$STATE/$side.env" ]]; then
+    printf 'DB_PASSWORD=%s\nDB_ROOT_PASSWORD=%s\nDEMO_PASSWORD=%s\n' "$(openssl rand -hex 20)" "$(openssl rand -hex 20)" "$(openssl rand -hex 20)" > "$STATE/$side.env"
+  fi
+}
+tls() {
+  if [[ ! -s "$STATE/tls/lab.crt" || ! -s "$STATE/tls/lab.key" ]]; then
+    mkdir -p "$STATE/tls"
+    openssl req -x509 -newkey rsa:2048 -nodes -days 14 -sha256       -subj /CN=SiteMove-Local-Workshop       -addext 'subjectAltName=DNS:source.sitemove.test,DNS:target.sitemove.test'       -keyout "$STATE/tls/lab.key" -out "$STATE/tls/lab.crt" 2>/dev/null
+  fi
+}
+request() {
+  local side="$1" path="$2" host port url
+  shift 2
+  endpoint "$side"
+  curl --noproxy '*' --cacert "$STATE/tls/lab.crt" --resolve "$host:$port:127.0.0.1"     --silent --show-error --fail --max-time 10 "$@" "$url$path"
+}
+wait_http() {
+  local side="$1" i
+  for ((i=0;i<60;i++)); do
+    if request "$side" '/wp-includes/css/dashicons.min.css' >/dev/null 2>&1; then return; fi
+    sleep 1
+  done
+  err "$side: proxy or WordPress did not become ready"
+}
+up() {
+  tls
+  local side host port url demo_password
+  for side in source target; do
+    generate "$side"
+    endpoint "$side"
+    dc "$side" up -d --wait --wait-timeout 160
+    wait_http "$side"
+    if ! wp "$side" core is-installed; then
+      demo_password="$(sed -n 's/^DEMO_PASSWORD=//p' "$STATE/$side.env")"
+      [[ "$demo_password" =~ ^[0-9a-f]{40}$ ]]
+      wp "$side" core install --url="$url" --title='SiteMove Publishing Desk'         --admin_user=sitemove_lab --admin_email=local@sitemove.test --admin_password="$demo_password" --skip-email
+      wp_seed "$side"
+    elif ! wp "$side" option get sitemove_fixture >/dev/null 2>&1; then
+      wp_seed "$side"
+    fi
+    check "$side"
+  done
+}
+dumpdb() {
+  dc "$1" exec -T db sh -euc '
+    export MYSQL_PWD="$MARIADB_PASSWORD"
+    exec mariadb-dump --user=sitemove --single-transaction --skip-lock-tables --skip-comments --no-tablespaces --default-character-set=utf8mb4 wordpress'
+}
+db() {
+  dc "$1" exec -T db sh -euc 'export MYSQL_PWD="$MARIADB_PASSWORD"; exec mariadb --user=sitemove "$@"' sh "${@:2}"
+}
+snapshot() {
+  local side="$1" out="$2" temp
+  temp="$(mktemp -d "$STATE/snapshot.XXXXXXXX")"
+  # Stop HTTP writes while taking the logical dump and content tar.
+  dc "$side" stop wordpress >/dev/null || return 1
+  if dumpdb "$side" > "$temp/database.sql" &&
+     dc "$side" exec -T cli tar -czf - wp-content > "$temp/wp-content.tar.gz" &&
+     wp "$side" eval-file /fixtures/inventory.php > "$temp/inventory.json" &&
+     python3 scripts/artifacts.py make "$temp" "$side"; then
+    dc "$side" start wordpress >/dev/null || return 1
+    wait_http "$side" || return 1
+    mv -- "$temp" "$out" || return 1
+    nav "Snapshot retained: ${out#"$ROOT/"}"
+  else
+    dc "$side" start wordpress >/dev/null || true
+    rm -rf -- "$temp"
+    return 1
+  fi
+}
+load_target() {
+  local input="$1"
+  dc target stop wordpress >/dev/null || return 1
+  printf '%s\n' 'DROP DATABASE IF EXISTS wordpress; CREATE DATABASE wordpress CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;' |
+    db target || return 1
+  db target wordpress < "$input/database.sql" || return 1
+  dc target exec -T cli sh -euc '
+    test -f /var/www/html/wp-config.php
+    test -d /var/www/html/wp-content
+    find /var/www/html/wp-content -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+    tar -xzf - -C /var/www/html
+    chown -R 33:33 /var/www/html/wp-content
+    ' < "$input/wp-content.tar.gz"
+}
+check() {
+  local side="$1" expected="${2:-}" host port url role title marker asset body output rt
+  endpoint "$side"
+  role="$(wp "$side" option get sitemove_fixture)" || return 1
+  [[ "$role" == source || "$role" == target ]] || return 1
+  [[ -z "$expected" || "$role" == "$expected" ]] || return 1
+  [[ "$(wp "$side" option get home)" == "$url" && "$(wp "$side" option get siteurl)" == "$url" ]] || return 1
+  if [[ "$role" == source ]]; then title='Field journal'; else title='Receiving desk'; fi
+  marker="SiteMove $role publishing desk"
+  body="$(request "$side" '/')" || return 1
+  [[ "$body" == *"$title"* && "$body" == *"$marker"* ]] || err "$side: home content not found" || return 1
+  asset="$(wp "$side" eval 'echo get_option("sitemove_serialized")["nested"]["asset"];')" || return 1
+  [[ "$asset" == "$url/wp-content/uploads/"* && "$asset" == *"/$role-receipt.txt" ]] || return 1
+  output="$(request "$side" "${asset#"$url"}")" || return 1
+  [[ "$output" == "SiteMove fixture bytes ($role)" ]] || return 1
+  rt="$(request "$side" '/?rest_route=/wp/v2/pages' -D -)" || return 1
+  [[ "${rt,,}" == *'x-sitemove-lab: active'* && "$rt" == *"$title"* ]] || return 1
+  [[ "$(wp "$side" eval 'echo get_option("sitemove_serialized")["nested"]["home"];')" == "$url/" ]] || return 1
+  nav "PASS $side: trusted test HTTPS, front page, REST page, public asset bytes and serialized URLs ($role)"
+}
+compare_target() {
+  local input="$1" current="$STATE/last-inventory.json"
+  wp target eval-file /fixtures/inventory.php > "$current" || return 1
+  python3 scripts/artifacts.py compare "$input/inventory.json" "$current"
+}
+restore_rollback() {
+  local input="$1" expected
+  python3 scripts/artifacts.py verify "$input" target || return 1
+  expected="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["fixture"])' "$input/inventory.json")" || return 1
+  load_target "$input" || return 1
+  dc target start wordpress >/dev/null || return 1
+  wait_http target || return 1
+  compare_target "$input" || return 1
+  check target "$expected"
+}
+promote() {
+  local input="$1" fault="$2"
+  load_target "$input" || return 1
+  wp target search-replace 'https://source.sitemove.test:18443' 'https://target.sitemove.test:19443'     --all-tables-with-prefix --precise --skip-columns=guid --dry-run --report-changed-only || return 1
+  wp target search-replace 'https://source.sitemove.test:18443' 'https://target.sitemove.test:19443'     --all-tables-with-prefix --precise --skip-columns=guid --report-changed-only || return 1
+  dc target start wordpress >/dev/null || return 1
+  wait_http target || return 1
+  compare_target "$input" || return 1
+  check target source || return 1
+  [[ "$fault" == normal ]] || err 'Planned fixture-only post-restore gate failure.'
+}
+migrate() {
+  local fault="$1" run
+  check source source || return 1
+  check target || return 1
+  run="$(mktemp -d "$STATE/runs/run-$(date -u +%Y%m%d)-XXXXXXXX")"
+  snapshot source "$run/source" || return 1
+  python3 scripts/artifacts.py verify "$run/source" source || return 1
+  snapshot target "$run/rollback" || return 1
+  python3 scripts/artifacts.py verify "$run/rollback" target || return 1
+  printf '%s\n' "${run##*/}" > "$STATE/latest-run.tmp"
+  mv -f -- "$STATE/latest-run.tmp" "$STATE/latest-run"
+  if promote "$run/source" "$fault"; then
+    nav 'PASS migration accepted.'
+  elif restore_rollback "$run/rollback"; then
+    nav 'PASS rollback restored the previous target; migration rejected.'
+    return 20
+  else
+    nav "ERROR: rollback did not pass; keep the snapshot. Do not retry blindly."
+    return 21
+  fi
+}
+latest() {
+  local run
+  run="$(cat "$STATE/latest-run")" || return 1
+  [[ "$run" =~ ^run-[0-9]{8}-[a-zA-Z0-9]{8}$ ]] || return 1
+  printf '%s/runs/%s\n' "$STATE" "$run"
+}
+usage() {
+  cat <<'EOF'
+SiteMove (local demo only)
+  scripts/lab up                  Start the two independent environments.
+  scripts/lab check               Verify both through TLS and inspect migration state.
+  scripts/lab migrate             Back up both, migrate, verify, roll back on failure.
+  scripts/lab drill               Inject a failed gate after an actual restore, then roll back.
+  scripts/lab rollback            Restore the latest pre-migration target snapshot.
+  scripts/lab recover             Restore latest verified source snapshot to the target.
+  scripts/lab status              Inspect Compose service state.
+  scripts/lab down                Stop containers (keep lab data and volumes).
+  scripts/lab destroy --yes       Delete this lab's Docker volumes; keep local artifact files.
+EOF
+}
+mode="${1:-help}"
+if [[ "$mode" == help || "$mode" == --help ]]; then usage; exit 0; fi
+if [[ "$mode" == destroy ]]; then
+  [[ "${2:-}" == --yes && "$#" == 2 ]] || { usage; exit 2; }
+else
+  [[ "$#" == 1 ]] || { usage; exit 2; }
+fi
+require_lab
+mkdir -p "$STATE/runs"
+if ! mkdir "$STATE/lock" 2>/dev/null; then nav 'Another drill is running, or a stale .lab/lock should be inspected.'; exit 2; fi
+trap 'rmdir "$STATE/lock"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+case "$mode" in
+  up) up ;;
+  check) check source source && check target ;;
+  migrate) migrate normal ;;
+  drill) migrate injected ;;
+  rollback) run="$(latest)"; restore_rollback "$run/rollback" ;;
+  recover) run="$(latest)"; python3 scripts/artifacts.py verify "$run/source" source && promote "$run/source" normal ;;
+  status) dc source ps; dc target ps ;;
+  down) dc source down; dc target down ;;
+  destroy) dc source down -v; dc target down -v ;;
+  *) usage; exit 2 ;;
+esac
