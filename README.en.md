@@ -1,6 +1,6 @@
 # SiteMove — verified WordPress migration with rollback
 
-[Русский](README.md) · [Interactive lab](https://s1lmn.github.io/sitemove/) · [Example client report (RU)](docs/reports/client-example.html) · [GitHub Actions](https://github.com/s1lmn/sitemove/actions)
+[Interactive lab (RU)](https://s1lmn.github.io/sitemove/) · [Verified migration run](https://github.com/s1lmn/sitemove/actions/runs/50149538889) · [Example report (RU)](https://s1lmn.github.io/sitemove/reports/client-example.html) · [Русский](README.md)
 
 A site can appear healthy after a move while missing media, authors or links hidden in serialized fields. SiteMove is a reproducible workshop for taking a verified backup, transferring a WordPress site to a separate environment, proving the outcome, and restoring the original destination on failure.
 
@@ -23,4 +23,8 @@ This is a self-directed demonstration based on synthetic data. The public browse
 
 Requires local Docker with Compose v2, Bash 4+, Python 3, OpenSSL 1.1.1+ and curl. Run `./scripts/acceptance` in a fresh lab to exercise the full scenario. For the browser and archive-validator tests run `npm ci && npm test`, then `npx playwright install chromium && npm run test:e2e`.
 
-See the [verification record](docs/verification.md) and [operating guide (RU)](docs/runbook.md). This is not a production DNS, certificate issuance, email, commerce, HA or disaster-recovery claim.
+## Verified results
+
+The [Docker integration run](https://github.com/s1lmn/sitemove/actions/runs/50149538889) booted two independent WordPress sites, verified automatic rollback after an injected failure, and passed normal migration, manual rollback, recovery and restart checks. It matched **5 WordPress records, 2 users and the SHA-256 of 1 media file**. The home page, REST API and media download responded through HTTPS using a test certificate.
+
+The [separate browser run](https://github.com/s1lmn/sitemove/actions/runs/50149538865) passed 8 archive tests and 8 Chromium tests across desktop and emulated mobile. The public demo shows its own fixture checks, not the Docker run. See the [verification record](docs/verification.md) and [operating guide (RU)](docs/runbook.md). Production DNS, public certificate issuance, email, commerce and recovery-time guarantees were out of scope.
