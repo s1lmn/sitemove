@@ -78,6 +78,13 @@ def compare(expected: Path, actual: Path) -> None:
     a, b = [json.loads(p.read_text(encoding="utf-8")) for p in (expected, actual)]
     if not isinstance(a, dict) or not isinstance(b, dict) or a != b:
         changed = sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k)) if isinstance(a, dict) and isinstance(b, dict) else []
+        if "posts" in changed and isinstance(a["posts"], list) and isinstance(b["posts"], list) and len(a["posts"]) == len(b["posts"]):
+            for left, right in zip(a["posts"], b["posts"]):
+                if isinstance(left, dict) and isinstance(right, dict) and left != right:
+                    fields = sorted(k for k in set(left) | set(right) if left.get(k) != right.get(k))
+                    index = left.get("id")
+                    if isinstance(index, int):
+                        changed.append(f"post #{index} ({', '.join(k for k in fields if k in {'id', 'type', 'status', 'slug', 'parent', 'author', 'title', 'content', 'guid', 'attached_file'})})")
         raise ValueError("Inventory mismatch: " + ", ".join(changed))
     print(f"PASS inventory: {len(a['posts'])} post/page/media records, {len(a['users'])} users, "
           f"{len(a['uploads'])} upload hashes; IDs, roles, GUIDs and serialized option match")

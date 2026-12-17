@@ -1,8 +1,8 @@
 <?php
 // Compare meaningful data without mistaking expected URL changes for loss.
-$home = trailingslashit((string) get_option('home'));
+$home = untrailingslashit((string) get_option('home'));
 $canon = static function ($value) use ($home) {
-    return is_string($value) ? str_replace($home, '@SITE@/', $value) : $value;
+    return is_string($value) ? str_replace($home, '@SITE@', $value) : $value;
 };
 $posts = [];
 foreach (get_posts([

@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="SiteMove: интерактивный стенд миграции WordPress, проверки резервной копии и отката.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>SiteMove / Migration desk</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="lab.js"></script>
+</head>
+<body>
+  <a class="skip" href="#controls">К действиям</a>
+  <header class="mast">
+    <strong><img src="icon.svg" alt="" width="31" height="31"> SiteMove</strong>
+    <a href="./reports/client-example.html">Пример отчёта <span aria-hidden="true">↗</span></a>
+  </header>
+  <main>
+    <section class="intro" aria-labelledby="heading">
+      <div class="intro-main">
+        <p class="eyebrow"><span class="signal" aria-hidden="true"></span> Учебный стенд / WordPress</p>
+        <h1 id="heading">Перенос с планом&nbsp;отката.</h1>
+        <p>Проверьте копию, перенесите сайт на новое окружение и посмотрите, как старое состояние возвращается при сбое.</p>
+      </div>
+      <aside class="notice">
+        <span class="sticker">Безопасная демоверсия</span>
+        <p>В браузере работают синтетические данные и проверка SHA‑256. Реальная миграция WordPress, MariaDB и Nginx запускается локально через Docker.</p>
+      </aside>
+    </section>
+    <div class="route" aria-label="Окружения">
+      <section class="station">
+        <span class="station-id">A / ИСХОДНЫЙ</span>
+        <h2>Полевой журнал</h2>
+        <span class="host">source.sitemove.test</span>
+        <span class="pill">Исходник не меняется</span>
+      </section>
+      <div class="rail" aria-hidden="true"><span>→</span></div>
+      <section class="station target">
+        <span class="station-id">B / ЦЕЛЕВОЙ</span>
+        <h2 id="targetTitle">Приёмная площадка</h2>
+        <span class="host">target.sitemove.test</span>
+        <span class="pill" id="targetState">До переноса</span>
+      </section>
+    </div>
+    <section id="controls" class="controls" aria-labelledby="operations">
+      <div>
+        <p class="eyebrow">01 / Выполнение</p>
+        <h2 id="operations">Репетиция переноса</h2>
+      </div>
+      <div class="actions">
+        <button id="backup">Сделать копию</button>
+        <button id="migrate" disabled>Перенести и проверить</button>
+        <button id="rollback" disabled>Откатить перенос</button>
+      </div>
+      <fieldset>
+        <legend>Проверка отказов</legend>
+        <label><input id="tamper" type="checkbox"> Повредить копию</label>
+        <label><input id="failGate" type="checkbox"> Сбой проверки после переноса</label>
+      </fieldset>
+      <p class="result" id="result" role="status" aria-live="polite">Начните с резервной копии исходного окружения.</p>
+    </section>
+    <div class="readout">
+      <section class="panel" aria-labelledby="artifacts">
+        <p class="eyebrow">02 / Целостность</p>
+        <h2 id="artifacts">Состав копии</h2>
+        <div class="scroll">
+          <table>
+            <thead><tr><th scope="col">Объект</th><th scope="col">Байт</th><th scope="col">SHA-256 <span class="sr">первые 12 символов</span></th></tr></thead>
+            <tbody id="manifest"><tr><td colspan="3">Копия ещё не создана.</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+      <section class="panel" aria-labelledby="timeline">
+        <p class="eyebrow">03 / Доказательства</p>
+        <h2 id="timeline">Журнал переноса</h2>
+        <ul id="events" class="events"><li>Стенд готов к работе.</li></ul>
+        <div class="secondary-actions"><button id="save" disabled>Скачать журнал JSON</button><button id="reset">Сбросить демо</button></div>
+      </section>
+    </div>
+  </main>
+  <footer>
+    <p>SiteMove / самостоятельный инженерный кейс. Без клиентских данных и реальных платежей.</p>
+  </footer>
+</body>
+</html>

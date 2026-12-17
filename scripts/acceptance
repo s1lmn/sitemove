@@ -14,8 +14,10 @@ verify_side source 'Field journal'
 verify_side target 'Receiving desk'
 scripts/lab check
 rc=0
-scripts/lab drill || rc=$?
+drill_output="$(scripts/lab drill 2>&1)" || rc=$?
+printf "%s\n" "$drill_output"
 [[ "$rc" == 20 ]]
+[[ "$drill_output" == *"Planned fixture-only post-restore gate failure."* ]]
 verify_side target 'Receiving desk'
 verify_side source 'Field journal'
 scripts/lab migrate

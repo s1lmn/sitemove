@@ -1,0 +1,17 @@
+{
+  "name": "sitemove-lab",
+  "version": "1.0.0",
+  "description": "Reproducible WordPress migration workshop and public local-fixture demo.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "python3 -m http.server 4175 --bind 127.0.0.1 --directory docs",
+    "test": "python3 -m unittest discover -s tests -p 'test_*.py' -v",
+    "test:e2e": "playwright test",
+    "screenshots": "node scripts/screenshots.mjs"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.10.2",
+    "@playwright/test": "1.61.1"
+  }
+}
